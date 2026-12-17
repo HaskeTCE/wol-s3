@@ -22,9 +22,9 @@ Turn a PC on, off or reset it from anywhere, even behind CGNAT, using an ESP32-S
 2. Note the wired adapter's MAC address.
 
 ## Wiring
-Shut down, unplug the PSU and press the case power button to discharge. Pinouts below are with the flat face toward you, legs down. Check your datasheet.
+Shut down, unplug the PSU and press the case power button to discharge. Transistor pinouts (BC547 and 2N3906) below are with the flat face toward you, legs down. Check your datasheet.
 
-**Power and reset** (BC547: collector, base, emitter)
+**Power and reset** (BC547 pinout: collector, base, emitter)
 
 | Connection | Power | Reset |
 |---|---|---|
@@ -35,7 +35,7 @@ Shut down, unplug the PSU and press the case power button to discharge. Pinouts 
 
 Connect each case button in parallel with its transistor.
 
-**Power status** (2N3906: emitter, base, collector)
+**Power status** (2N3906 pinout: emitter, base, collector)
 - Emitter → 3V3
 - Base → 68 kΩ → emitter
 - Base → 10 kΩ → PLED−
