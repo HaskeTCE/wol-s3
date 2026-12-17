@@ -96,7 +96,7 @@ The fallback page has the same actions **without confirmations**.
 | `/reset confirm` | Presses reset |
 | `/hold 3` | Holds power for 3 s (0.1–10) |
 
-The bot also messages you when it starts and when the PC's power state changes. Commands sent while the ESP32 is offline are ignored.
+After a dashboard action, Telegram messages are muted for 3 minutes (a Telegram command ends the mute). The bot also messages you when it starts and when the PC's power state changes. Commands sent while the ESP32 is offline are ignored.
 
 Test every control at home, with nothing unsaved, before relying on it.
 
