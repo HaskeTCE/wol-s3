@@ -45,7 +45,7 @@ Connect each case button in parallel with its transistor.
 This assumes PLED− reads about 0 V when the PC is on and floats (about 2–3 V) when off. Sleep shows as off. If your board differs, do not use this circuit as is.
 
 ### Measured readings
-Motherboard: `<MOTHERBOARD_MODEL>`. Case LED unplugged, black probe on case metal.
+Motherboard: `GIGABYTE B550M DS3H R2`. Case LED unplugged, black probe on case metal.
 
 | PC state | PLED+ (V) | PLED− (V) |
 |---|---|---|
