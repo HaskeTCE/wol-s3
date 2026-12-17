@@ -1,0 +1,301 @@
+substitutions:
+  tg_token: !secret telegram_token
+  tg_chat: !secret telegram_chat_id
+
+esphome:
+  name: pc-waker
+  friendly_name: PC Waker
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  framework:
+    type: esp-idf
+    advanced:
+      include_builtin_idf_components:
+        - json
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+logger:
+
+wifi:
+  reboot_timeout: 5min  # restart if Wi-Fi stays down (not while someone is on the setup AP)
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  power_save_mode: none
+  ap:
+    ssid: "PC-Waker Setup"
+    password: !secret fallback_password
+
+captive_portal:
+
+packages:
+  tailscale:
+    url: https://github.com/Csontikka/esphome-tailscale
+    ref: main
+    files: [packages/tailscale/tailscale.yaml]
+
+tailscale:
+  auth_key: !secret tailscale_auth_key
+  hostname: "pc-waker"
+  disable_telemetry: true
+
+external_components:
+  - source:
+      type: local
+      path: components
+
+dashboard:
+  id: dash
+  port: 80
+  username: !secret web_username
+  password: !secret web_password
+
+web_server:
+  port: 8080
+  version: 3
+  local: true
+  auth:
+    type: digest
+    username: !secret web_username
+    password: !secret web_password
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+button:
+  - platform: wake_on_lan
+    name: "Wake PC"
+    id: wake_pc
+    target_mac_address: !secret pc_mac
+  - platform: template
+    name: "Smart wake"
+    on_press:
+      - script.execute: smart_wake
+  - platform: template
+    name: "Power tap"
+    on_press:
+      - lambda: id(press).execute(false, 500);
+  - platform: template
+    name: "Force off (5 s)"
+    on_press:
+      - lambda: id(press).execute(false, 5000);
+  - platform: template
+    name: "Reset PC"
+    on_press:
+      - lambda: id(press).execute(true, 500);
+  - platform: template
+    name: "Power custom hold"
+    on_press:
+      - lambda: id(press).execute(false, (int) (id(hold_seconds).state * 1000));
+
+http_request:
+  timeout: 8s
+  watchdog_timeout: 20s
+  buffer_size_rx: 2048
+  buffer_size_tx: 1024
+
+globals:
+  - id: quiet
+    type: bool
+    initial_value: "false"
+  - id: quiet_from
+    type: uint32_t
+    initial_value: "0"
+  - id: tg_offset
+    type: int64_t
+    initial_value: "0"
+  - id: tg_ready
+    type: bool
+    initial_value: "false"
+
+binary_sensor:
+  - platform: gpio
+    id: pc_on
+    name: "PC Power"
+    device_class: power
+    pin:
+      number: GPIO6
+      mode: INPUT_PULLDOWN
+    filters:
+      - delayed_on_off: 2s
+    on_press:
+      - script.execute:
+          id: tg_send
+          msg: "PC is on."
+    on_release:
+      - script.execute:
+          id: tg_send
+          msg: "PC is off or asleep."
+
+output:
+  - platform: gpio
+    id: power_out
+    pin: GPIO4
+  - platform: gpio
+    id: reset_out
+    pin: GPIO5
+
+number:
+  - platform: template
+    name: "Custom hold (seconds)"
+    id: hold_seconds
+    min_value: 0.1
+    max_value: 10
+    step: 0.1
+    initial_value: 1
+    optimistic: true
+    restore_value: true
+    mode: box
+
+script:
+  - id: smart_wake
+    mode: single
+    then:
+      - if:
+          condition:
+            binary_sensor.is_on: pc_on
+          then:
+            - script.execute:
+                id: tg_send
+                msg: "PC is already on."
+          else:
+            - button.press: wake_pc
+            - script.execute:
+                id: tg_send
+                msg: "WoL sent. Checking in 90 s."
+            - wait_until:
+                condition:
+                  binary_sensor.is_on: pc_on
+                timeout: 90s
+            - if:
+                condition:
+                  binary_sensor.is_off: pc_on
+                then:
+                  - lambda: id(press).execute(false, 500);
+                  - script.execute:
+                      id: tg_send
+                      msg: "WoL did not work. Tapped the power button."
+
+  - id: press
+    mode: single  # ignores new presses while one is running
+    parameters:
+      is_reset: bool
+      ms: int
+    then:
+      - if:
+          condition:
+            lambda: "return is_reset;"
+          then:
+            - output.turn_on: reset_out
+            - delay: !lambda "return ms;"
+            - output.turn_off: reset_out
+          else:
+            - output.turn_on: power_out
+            - delay: !lambda "return ms;"
+            - output.turn_off: power_out
+
+  - id: tg_send
+    mode: queued
+    max_runs: 5
+    parameters:
+      msg: string
+    then:
+      - delay: 200ms
+      - if:
+          condition:
+            lambda: "return !(id(quiet) && millis() - id(quiet_from) < 180000);"
+          then:
+            - http_request.post:
+                url: "https://api.telegram.org/bot${tg_token}/sendMessage"
+                request_headers:
+                  Content-Type: application/json
+                json:
+                  chat_id: "${tg_chat}"
+                  text: !lambda "return msg;"
+      
+switch: !remove  # hides the VPN toggles
+
+interval:
+  - interval: 200ms
+    then:
+      - lambda: |-
+          id(dash).set_on(id(pc_on).state);
+          int c = id(dash).take();
+          if (c != 0) {  // dashboard action: mute Telegram for 3 minutes
+            id(quiet) = true;
+            id(quiet_from) = millis();
+          }
+          switch (c) {
+            case 1: id(wake_pc).press(); break;
+            case 2: id(smart_wake).execute(); break;
+            case 3: id(press).execute(false, 500); break;
+            case 4: id(press).execute(false, 5000); break;
+            case 5: id(press).execute(true, 500); break;
+            case 6: id(press).execute(false, id(dash).ms()); break;
+          }
+  - interval: 5s
+    then:
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - http_request.get:
+                url: !lambda |-
+                  long long off = id(tg_ready) ? (long long) id(tg_offset) : -1LL;
+                  return std::string("https://api.telegram.org/bot${tg_token}/getUpdates?limit=1&offset=") + std::to_string(off);
+                capture_response: true
+                max_response_buffer_size: 16384
+                on_response:
+                  then:
+                    - lambda: |-
+                        if (response->status_code != 200) return;
+                        json::parse_json(body, [](JsonObject root) -> bool {
+                          bool first = !id(tg_ready);
+                          for (JsonObject u : root["result"].as<JsonArray>()) {
+                            id(tg_offset) = u["update_id"].as<int64_t>() + 1;
+                            if (first) continue;  // ignore commands sent while offline
+                            if (u["message"]["chat"]["id"].as<int64_t>() != strtoll("${tg_chat}", nullptr, 10)) continue;
+                            std::string cmd = u["message"]["text"] | "";
+                            id(quiet) = false;  // a Telegram command always gets replies
+                            if (cmd == "/smartwake") {
+                              id(smart_wake).execute();
+                            } else if (cmd == "/wake") {
+                              id(wake_pc).press();
+                              id(tg_send).execute("Wake-on-LAN packet sent.");
+                            } else if (cmd == "/status") {
+                                id(tg_send).execute(id(pc_on).state ? "PC is on." : "PC is off or asleep.");
+                            } else if ((cmd == "/tap" || cmd == "/force confirm" || cmd == "/reset confirm" ||
+                                          cmd.rfind("/hold ", 0) == 0) && id(press).is_running()) {
+                                id(tg_send).execute("Busy with another press. Try again shortly.");
+                            } else if (cmd == "/tap") {
+                                id(press).execute(false, 500);
+                                id(tg_send).execute("Power button tapped.");
+                            } else if (cmd == "/force confirm") {
+                                id(press).execute(false, 5000);
+                                id(tg_send).execute("Holding power for 5 s.");
+                            } else if (cmd == "/reset confirm") {
+                                id(press).execute(true, 500);
+                                id(tg_send).execute("Reset pressed.");
+                            } else if (cmd.rfind("/hold ", 0) == 0) {
+                                float sec = atof(cmd.c_str() + 6);
+                                if (sec >= 0.1f && sec <= 10.0f) {
+                                  id(press).execute(false, (int) (sec * 1000));
+                                  id(tg_send).execute("Holding the power button.");
+                                } else {
+                                  id(tg_send).execute("Use /hold 0.1 to 10 (seconds).");
+                                }
+                            } else {
+                                id(tg_send).execute("/status - is the PC on?\n/smartwake - WoL, then power button if still off after 90 s\n/wake - Wake-on-LAN only\n/tap - short power button press\n/force confirm - hold 5 s to force off\n/reset confirm - press reset\n/hold 3 - hold power for 0.1 to 10 s\n/help - this list");
+                            }
+                          }
+                          if (first) {
+                            id(tg_ready) = true;
+                            id(tg_send).execute("PC Waker started.");
+                          }
+                          return true;
+                        });
